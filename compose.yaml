@@ -1,0 +1,60 @@
+x-app: &app
+  image: stash
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    POSTGRES_HOST: db
+    MALLOC_ARENA_MAX: "2"
+    FORWARDED_ALLOW_IPS: "*"
+  volumes: ["tmp:/tmp"]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stash
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=4MB", "-c", "max_connections=20"]
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stash"]
+      interval: 5s
+      retries: 10
+
+  api:
+    <<: *app
+    build: .
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/')"]
+      interval: 15s
+      start_period: 60s
+      start_interval: 2s
+      retries: 10
+
+  worker:
+    <<: *app
+    command: ["stash", "worker"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  https:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${SITE_ADDRESS:-localhost}", "--to", "api:8000"]
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  tmp:
+  caddy:
